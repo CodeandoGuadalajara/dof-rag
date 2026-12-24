@@ -35,6 +35,14 @@ These supersede the older Q8 throughput recommendation, not the need for
 visual review. K1 C32 was not complete at this checkpoint. Check `native-v9/` and user unit
 `dof-ocria-native-v9` before further GPU work. No corpus promotion.
 
+The [M3 Pro 36 GB Metal/MLX pilot](ocr-m3-2026-12-23.md) completed on 23
+December. Best measured AC throughput was MLX 4-bit continuous C4 without a
+draft model: 63.44 s/page (56.75 pages/hour), 8.650% CER on the same 16-page
+subset. MLX 4-bit serial MTP K1 scored 8.556% at 72.32 s/page but had a large
+transient GPU-memory allocation. The Mac does not meet its 194 pages/hour target;
+use C4 only for a further frozen-100 evaluation, with orientation preprocessing
+and independent review as additional roles. No archive assignment or promotion.
+
 ## Orientation screening (2026-12-21, Mexico City)
 
 `var/ocr100-v1/orientation-v1/`: `audit.py` uses the pinned Pleias CPU page
