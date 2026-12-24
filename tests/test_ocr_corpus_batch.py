@@ -88,6 +88,10 @@ class CorpusBatchTest(unittest.TestCase):
             self.assertTrue((corpus / f"attempts/pilot-test/full/{ids[0]}.md").exists())
             anchor = json.loads((corpus / "extractions/1930/01011930-MAT/p0001.json").read_text())
             self.assertEqual(anchor["extraction_commit"], result["extraction_commit"])
+            prov = json.loads((corpus / "provenance/1930/01011930-MAT/p0001.json").read_text())
+            self.assertEqual(prov["attempt"], "pilot-test")
+            self.assertFalse(prov["input"]["image"].startswith("/"))
+            self.assertFalse(prov["source"]["path"].startswith("/"))
             status = subprocess.check_output(["git", "-C", str(corpus), "status", "--porcelain"], text=True)
             self.assertEqual(status.strip(), "?? provenance/1930/01011930-MAT/source.json")
             with self.assertRaises(FileExistsError):

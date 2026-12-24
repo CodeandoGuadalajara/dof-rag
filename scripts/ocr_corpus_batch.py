@@ -104,8 +104,16 @@ def build(pilot, corpus, archive, attempt_id):
             "pdf_sha256": report["page"]["source_sha256"],
             "url": f"https://diariooficial.gob.mx/abrirPDF.php?archivo={edition_id}.pdf&anio={year}&repo=repositorio/",
         }
+        image_path = Path(row["image"])
+        if image_path.is_absolute():
+            try:
+                image_label = str(image_path.resolve().relative_to(pilot.parent.resolve()))
+            except ValueError:
+                image_label = image_path.name
+        else:
+            image_label = str(image_path)
         input_info = {
-            "image": str(Path(row["image"])),
+            "image": image_label,
             "rendered_sha256": report["page"]["image_sha256"],
             "input_sha256": row["input_sha256"],
             "clockwise": row["clockwise"],
@@ -133,7 +141,7 @@ def build(pilot, corpus, archive, attempt_id):
             "input": input_info,
             "extraction": extraction,
             "review": review,
-            "attempt": str(pilot),
+            "attempt": attempt_id,
             "plan_sha256": sha256(pilot / "plan.json"),
             "human_review": "pending",
             "quality_verified": False,
