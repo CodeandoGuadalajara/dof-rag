@@ -181,3 +181,38 @@ Added reusable bounded runner `scripts/ocr_agentic_batch.py` (`prepare`/`status`
 - Archived all 40 Agentic outputs as immutable second-opinion candidates via `scripts/ocr_corpus_batch.py --agentic`:
   - `523ebd3091e709448a036e9777468046ca5df2d4`: `attempts/pipeline-1000-v1/agentic/*.{md,json}` (40 pages).
   - `f8ae557c0920393108be70dd6de913d234bf3767`: `extractions/batches/pipeline-1000-v1-agentic.json` anchor (`promoted: 0`, `credits_charged: 400`).
+
+## Reusable Pipelined CPU+GPU Runner & 3×1,000-Page Runs (2026-12-25)
+
+Consolidated the single-use `pipeline-1000-v1` scripts into reusable, unit-tested code under `scripts/`:
+
+- `scripts/ocr_prep_worker.py` (stdlib-only top level; `prep` runs in `pleias-v1/venv` with `CUDA_VISIBLE_DEVICES=""`): disjoint edition selection from read-only `queue.sqlite`, deterministic chunk manifests, 3 recycled workers (`recycle=90`), `--max-ahead 2` backpressure, atomic `chunks/chunk-NNN.ready.json` publishing, safe resume with orphan PNG quarantine in `interrupted/`.
+- `scripts/ocr_gpu_worker.py` (stdlib-only top level; runs in `runtime-inkling-r2/venv` with `DOF_ISOLATED_OCR=yes`): single warm full-resolution OCRia-1 engine with `gpu_memory_utilization=0.70` (startup check only; `kv_cache_memory_bytes=36 GiB` unchanged), overlapping engine load with chunk 0 CPU prep, 4K primary cap per request, `weights.json` without trailing newline, staged `ocr_pipeline.py --manifest` routing, and same-engine full-resolution retries.
+- `scripts/ocr_run_batch.py`: managed systemd guard (`ExecStopPost` restoration, `KillMode=control-group`, `MemorySwapMax=0`), concurrent CPU+GPU supervision with `stop.flag` abort propagation, memory/swap/power monitoring, generalized `audit()`, and `systemd-cmd` dry preview.
+- `scripts/ocr_pipeline.py`: added `manifest_inputs()`, `staged_manifest()`, and `--manifest` CLI support (frozen `dev`/`hold` behavior unchanged). `scripts/ocr_corpus_batch.py`: guarded `batch/full/` iteration for 0-retry batches.
+- `tests/test_ocr_pipelined_runner.py`: offline unit & multi-process overlap tests (39/39 OCR tests + Ruff passing).
+
+Failed startup attempt `var/ocr100-v1/pipeline-pipelined-1000-v1/` is preserved untouched: default `gpu_memory_utilization=0.92` (`111.95 GiB`) rejected `107.82 GiB` free unified memory while 3 concurrent Pleias workers ran; abort propagation stopped CPU prep and `ExecStopPost` restored TensorFold 1.1.4 cleanly.
+
+### Measured Results (all `quotas=[72,72,64,72,120,192,408]`, `per_decade=3`, `0` API credits)
+
+| Batch | Editions / Pages | Drafts / Failed / Retries | Rotations | Processing s/in | End-to-end incl. CPU s/in | CPU wait (total) | CPU active | Min Free RAM | Mean GPU W | States (`unv / man / api-hold`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pipeline-1000-v1` (serial baseline) | 21 / 1,000 | 997 / 3 / 50 | 1 | 4.63 | 5.37 | 611 s (serial) | 611 s | — | — | 741 / 201 / 58 (41 tightened) |
+| `pipeline-pipelined-1000-v2` (seed `20261225`) | 21 / 1,000 | 997 / 3 / 50 | 145 | 5.03 | 5.16 | 11.26 s | 1,293.9 s | 52.35 GiB | 45.7 W | 694 / 266 / 40 |
+| `pipeline-overnight-20261225-b1` (seed `202612251`) | 21 / 1,000 | 999 / 1 / 45 | 110 | 4.25 | 4.38 | 2.25 s | 1,311.8 s | 53.79 GiB | 47.2 W | 725 / 241 / 34 |
+| `pipeline-overnight-20261225-b2` (seed `202612252`) | 21 / 1,000 | 997 / 3 / 50 | 201 | 4.63 | 4.76 | 4.76 s | 1,286.3 s | 52.40 GiB | 47.0 W | 699 / 263 / 38 |
+
+Primary length/repetition failures:
+- `pipeline-pipelined-1000-v2`: `28081936-MAT-p0009` (recovered), `30081978-MAT-p0005` (recovered), `29041957-MAT-p0003` (truncated twice).
+- `pipeline-overnight-20261225-b1`: `16081969-MAT-p0002` (recovered); `18071980-MAT-p0010` full-res retry also hit length.
+- `pipeline-overnight-20261225-b2`: `27091930-MAT-p0009` (recovered), `21101999-MAT-p0130` (`empty-cell repetition`, recovered), `18081969-MAT-p0004` (truncated twice).
+
+Overlapping absorbed ~65 minutes of CPU rendering/orientation across 3,000 pages (`18.27 s` total CPU wait). Across the 3 pipelined runs, mean end-to-end cost was **4.77 s/input** (operational/processing cost only, not quality-accepted page cost). No reference CER or archive-scale authorization is claimed.
+
+### `dof-ocr-corpus` Commits (local `main`, 9 commits ahead of `origin/main`, unpushed, zero local paths)
+
+- `pipeline-pipelined-1000-v2`: `600e598` (primary, 997), `ba0948c` (50 retries), `fd0b3f8` (anchor).
+- `pipeline-overnight-20261225-b1`: `f894461` (primary, 999), `38f8cfd` (45 retries), `677eb3f` (anchor).
+- `pipeline-overnight-20261225-b2`: `ab7fbd6` (primary, 997), `de8d287` (50 retries), `7458e5d` (anchor).
+- Corpus totals across all 4 completed 1,000-page batches: **4,000 attempted pages / 84 complete MAT editions** (`3,990` primary drafts, `10` failed raw outputs, `195` full-res retry candidates, `40` Agentic candidates). All `human_review: pending`, `training_eligible: false`; zero promotions.

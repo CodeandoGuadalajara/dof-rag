@@ -17,6 +17,7 @@ BATCHES = {
 }
 PROMPT = "907944f61490bf666cc93129d93d1537d9d6f872cc285c371c7889700b6f3e38"
 DTYPES = "800c7fcd9490552eff29bdac669ecaa905cc17cae7523eeaab846d2ce48e4cba"
+ID_RE = re.compile(r"\d{8}-(?:MAT|VES)-p\d{4}")
 
 
 def publish(path, value):
@@ -77,6 +78,52 @@ def inputs(batch):
     return pages
 
 
+def manifest_inputs(attempt_dir):
+    """Load and hash-verify an edition-manifest batch directory (selection.json + inputs.json)."""
+    attempt_dir = Path(attempt_dir).resolve()
+    selection = pilot.load(attempt_dir / "selection.json")
+    rows = pilot.load(attempt_dir / "inputs.json")
+    editions = selection.get("editions") or []
+    if not editions or not rows:
+        raise ValueError("Incomplete manifest selection or inputs")
+    image_root = attempt_dir.parent
+    expected = set()
+    for edition in editions:
+        for number in range(1, edition["pages"] + 1):
+            key = f"{edition['edition']}-p{number:04d}"
+            if not ID_RE.fullmatch(key):
+                raise ValueError(f"Invalid page ID: {key}")
+            if key in expected:
+                raise ValueError(f"Duplicate page ID: {key}")
+            expected.add(key)
+            if key not in rows:
+                raise ValueError(f"Missing page record: {key}")
+            row = rows[key]
+            page = row["page"]
+            angle = row["clockwise"]
+            if angle not in (0, 90, 180, 270) or (
+                page["id"],
+                page["page"],
+                page["source"],
+                page["source_sha256"],
+            ) != (key, number, edition["source"], edition["source_sha256"]):
+                raise ValueError(f"Page identity mismatch: {key}")
+            original = attempt_dir / "images" / f"{key}.png"
+            image = (
+                attempt_dir / "images" / f"{key}-cw{angle}.png" if angle else original
+            )
+            if (image_root / row["image"]).resolve() != image.resolve():
+                raise ValueError(f"Unexpected image path for {key}: {row['image']}")
+            pilot.checked(original, page["image_sha256"])
+            if angle:
+                pilot.checked(image, row["input_sha256"])
+            elif page["image_sha256"] != row["input_sha256"]:
+                raise ValueError(f"Unrotated hash mismatch: {key}")
+    if expected != rows.keys():
+        raise ValueError("Manifest page inventory mismatch")
+    return rows
+
+
 def validate_arm(root, pages, full):
     settings = pilot.load(root / "settings.json")
     cap = (
@@ -122,7 +169,9 @@ def density_audit(rows, root):
         r["flags"].append("number-density-audit")
 
 
-def coordinate(batch, out, acquire, *, mode="staged"):
+def coordinate(
+    batch, out, acquire, *, mode="staged", pages=None, image_root=None, cache_root=None
+):
     """acquire(stage, pages) returns a completed native arm, or None to pause."""
     if out.is_symlink() or (
         out.exists()
@@ -131,7 +180,12 @@ def coordinate(batch, out, acquire, *, mode="staged"):
     ):
         raise ValueError("Expected a new or matching pipeline directory")
     out.mkdir(mode=0o700, exist_ok=True)
-    pages = inputs(batch)
+    if pages is None:
+        pages = inputs(batch)
+    if image_root is None:
+        image_root = B
+    if cache_root is None:
+        cache_root = pilot.VAR / "ocr-phase1-v2"
     publish(
         out / "primary-request.json",
         dict(batch=batch, mode=mode, cap=4096, pages=pages),
@@ -161,10 +215,10 @@ def coordinate(batch, out, acquire, *, mode="staged"):
     held = []
     for item in rows:
         key = item["id"]
-        result = route(item, root, retries, pilot.VAR / "ocr-phase1-v2")
+        result = route(item, root, retries, cache_root)
         if result["state"] == "awaiting-retry":
             raise ValueError(f"Missing requested retry: {key}")
-        links = {"scan": os.path.relpath(B / pages[key]["image"], out)}
+        links = {"scan": os.path.relpath(image_root / pages[key]["image"], out)}
         rejected = "failed" in item["flags"]
         if not rejected:
             publish(
@@ -176,7 +230,7 @@ def coordinate(batch, out, acquire, *, mode="staged"):
             links["full"] = os.path.relpath(retries / key / "page.md", out)
         if "agentic" in result["hashes"]:
             # Original cache can separate header and footer; retain the exact compared text.
-            api = cached(key, item["digest"], pilot.VAR / "ocr-phase1-v2")
+            api = cached(key, item["digest"], cache_root)
             links["agentic"] = key + ".agentic.md"
             publish(out / links["agentic"], api.encode())
             pilot.checked(out / links["agentic"], result["hashes"]["agentic"])
@@ -267,14 +321,53 @@ def staged(batch, out):
     return coordinate(batch, out, acquire)
 
 
+def staged_manifest(attempt_dir, out=None, *, cache_root=None):
+    """Coordinate a manifest-backed attempt directory (selection.json + inputs.json)."""
+    attempt_dir = Path(attempt_dir).resolve()
+    target = Path(out) if out is not None else attempt_dir / "batch"
+    pages = manifest_inputs(attempt_dir)
+
+    def acquire(stage, expected_pages):
+        arm = target / stage
+        if not (arm / "wall.json").is_file():
+            return None
+        if {p.parent.name for p in arm.glob("*/response.json")} != expected_pages.keys():
+            raise ValueError(f"Worker returned wrong page set: {stage}")
+        return arm
+
+    return coordinate(
+        attempt_dir.name,
+        target,
+        acquire,
+        mode="staged",
+        pages=pages,
+        image_root=attempt_dir.parent,
+        cache_root=cache_root,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("batch", choices=BATCHES)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("batch", choices=BATCHES, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        help="Coordinate a manifest-backed attempt directory (selection.json + inputs.json)",
+    )
     parser.add_argument(
         "--staged",
         action="store_true",
         help="Emit requests and wait for separately managed Spark results instead of replay",
     )
     args = parser.parse_args()
-    print((staged if args.staged else replay)(args.batch, args.output))
+    if args.manifest is not None:
+        if args.batch is not None:
+            parser.error("Provide either positional batch or --manifest, not both")
+        if not args.staged:
+            parser.error("--manifest requires --staged")
+        print(staged_manifest(args.manifest, args.output))
+    else:
+        if args.batch is None or args.output is None:
+            parser.error("Provide batch and output (or --manifest)")
+        print((staged if args.staged else replay)(args.batch, args.output))

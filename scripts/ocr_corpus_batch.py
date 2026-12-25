@@ -157,7 +157,8 @@ def build(pilot, corpus, archive, attempt_id):
             files1[raw_rel] = raw
             record["failed_artifact"] = str(raw_rel)
 
-    for directory in sorted((batch / "full").iterdir()):
+    full_dir = batch / "full"
+    for directory in sorted(full_dir.iterdir()) if full_dir.is_dir() else ():
         if not directory.is_dir():
             continue
         pid = directory.name
